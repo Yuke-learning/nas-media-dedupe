@@ -1,64 +1,252 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/English-blue?style=for-the-badge">
-    <img alt="English" src="https://img.shields.io/badge/English-blue?style=for-the-badge">
-  </picture>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/%E4%B8%AD%E6%96%87-teal?style=for-the-badge">
-    <img alt="中文" src="https://img.shields.io/badge/%E4%B8%AD%E6%96%87-teal?style=for-the-badge">
-  </picture>
-</p>
-
 # NAS Media Dedupe
 
-<details open>
-<summary><b>🇺🇸 English</b></summary>
+一个面向 NAS 相册目录的安全精确去重工具。它只处理“内容完全相同”的照片和视频，不做相似照片删除，不直接删除文件，而是先生成计划，再把重复副本移动到隔离区，并保留恢复清单。
 
-Safe duplicate detection for large photo and video directories.
+## 项目背景
 
-> [!NOTE]
-> This tool only handles **exact duplicates** (identical content). It does **not** try to remove visually similar images or videos. It **never** deletes files directly.
+这个项目最初是为飞牛系统 NAS 相册整理而写的。
 
-### Workflow
+飞牛系统自带相册已经具备相似照片相关能力，但它对精确重复文件的处理并不够适合长期整理媒体库：默认保留最新的那一张图片。对于多年累积的相册、手机备份、微信导出、旧硬盘备份来说，“最新导入”往往只是复制时间，不一定是最应该保留的原始目录。
 
-| Step | Command | Description |
-|------|---------|-------------|
-| 1️⃣ scan | `dedupe.py scan` | Record files into SQLite |
-| 2️⃣ hash | `dedupe.py hash` | Compute content hashes for same-size candidates |
-| 3️⃣ plan | `dedupe.py plan` | Write a JSON review plan |
-| 4️⃣ summary | `dedupe.py summary` | Show plan summary |
-| 5️⃣ execute | `dedupe.py execute` | Move duplicate candidates into quarantine |
-| 6️⃣ restore | `dedupe.py restore` | Move quarantined files back |
+本工具解决的是另一个问题：在不打乱原目录结构的前提下，找出内容完全一致的媒体文件，并按用户配置的目录优先级保留更合理的一份。
 
-### Quick Start
+## 它适合做什么
 
-**Portable menu mode:**
+- 扫描 NAS 中大量嵌套的照片和视频目录。
+- 识别完全重复文件：同文件大小，并且完整文件哈希相同。
+- 在整个根目录范围内全局去重，而不是只在单个子目录内比较。
+- 通过 SQLite 缓存扫描和哈希结果，支持增量重复运行。
+- 生成 JSON 去重计划，执行前可审阅。
+- 将重复副本移动到 quarantine 隔离区，而不是直接删除。
+- 通过 manifest 恢复已隔离文件。
+
+## 它不适合做什么
+
+- 不判断相似照片。
+- 不判断相似视频片段。
+- 不自动永久删除文件。
+- 不负责重组你的相册目录。
+
+不做相似照片是有意设计：飞牛相册已经覆盖相似照片场景，而本项目专注于更低风险、更可审计的“精确重复文件”清理。
+
+## 安全模型
+
+本工具的安全边界很朴素：
+
+1. 只有同大小且完整文件哈希相同，才会被视为精确重复。
+2. `plan` 只生成计划文件，不移动任何东西。
+3. `execute --dry-run` 会做执行前校验，但不移动文件。
+4. 正式 `execute` 也不会删除文件，只会移动到 `workdir/quarantine/<plan_id>/`。
+5. 执行前会重新校验保留文件和待移动文件的大小及哈希。
+6. 每次执行都会生成 `manifest.json`，可用于恢复。
+
+如果你不确定，先只运行到 `summary` 和 `execute --dry-run`。
+
+## 快速开始
+
+项目是纯 Python 目录，无必需第三方依赖。建议 Python 3.11 或更高版本。
+
 ```bash
 cd nas-media-dedupe
 python3 dedupe.py
 ```
 
-**Init config without menu:**
+这会进入交互菜单：
+
+```text
+1. Init config
+2. Doctor checks
+3. Scan media library
+4. Hash duplicate candidates
+5. Build exact duplicate plan
+6. Show latest plan summary
+7. Execute dry-run
+8. Execute quarantine move
+9. Restore from manifest
+0. Exit
+```
+
+第一次使用建议按菜单从 1 到 7 走完，确认计划没有问题后，再执行第 8 步。
+
+## 命令行用法
+
+也可以不使用菜单，直接运行命令。
+
+### 1. 创建配置
+
 ```bash
 python3 dedupe.py init --output dedupe.config.json --root /vol3/1000/Photos
+```
+
+生成后建议打开 `dedupe.config.json`，重点检查：
+
+- `root`：要扫描的媒体根目录。
+- `workdir`：数据库、计划、隔离区所在目录。
+- `keep_priority_dirs`：优先保留的目录。
+- `low_priority_dir_names`：低优先级目录名，比如备份、导出、临时目录。
+
+推荐让 `workdir` 和 `root` 在同一个卷上，例如：
+
+```json
+{
+  "root": "/vol3/1000/Photos",
+  "workdir": "/vol3/1000/.media_dedupe"
+}
+```
+
+这样隔离移动通常是同卷 rename，速度更快，也更少出意外。
+
+### 2. 环境检查
+
+```bash
 python3 dedupe.py doctor --config dedupe.config.json
 ```
 
-**Full dedupe workflow:**
+`doctor` 会检查：
+
+- Python 版本。
+- `root` 是否存在。
+- `workdir` 是否可写。
+- `root` 和 `workdir` 是否在同一文件系统。
+- `workdir` 是否会被扫描排除。
+- 媒体扩展名和哈希算法配置。
+
+### 3. 扫描媒体库
+
 ```bash
 python3 dedupe.py scan --config dedupe.config.json
-python3 dedupe.py hash --config dedupe.config.json
-python3 dedupe.py plan --config dedupe.config.json
-python3 dedupe.py summary --config dedupe.config.json
-python3 dedupe.py execute --plan /path/to/plan.json --dry-run
 ```
 
-> [!TIP]
-> Use `--dry-run` with `execute` to preview moves before actually moving files.
+扫描会递归读取目录信息，并写入 SQLite。它不会读取完整文件内容。
 
-### Portable Install
+### 4. 计算候选哈希
 
-This project is intentionally a **pure Python directory** with **no required third-party dependencies**. To move it to another NAS or Linux machine:
+```bash
+python3 dedupe.py hash --config dedupe.config.json
+```
+
+只有“文件大小相同且数量超过 1”的候选文件会被读取并计算完整哈希。文件大小唯一的文件会被跳过，以减少 NAS IO 压力。
+
+### 5. 生成去重计划
+
+```bash
+python3 dedupe.py plan --config dedupe.config.json
+```
+
+计划会写入：
+
+```text
+workdir/plans/exact_<timestamp>.json
+```
+
+### 6. 查看计划摘要
+
+```bash
+python3 dedupe.py summary --config dedupe.config.json
+```
+
+摘要会显示：
+
+- 重复组数量。
+- 可隔离文件数量。
+- 可隔离总大小。
+- 图片/视频分布。
+- 保留文件主要来自哪些顶层目录。
+- 待隔离文件主要来自哪些顶层目录。
+- 是否存在根目录外路径。
+
+如果摘要不符合预期，不要执行移动，先调整配置后重新生成计划。
+
+### 7. 执行 dry-run
+
+```bash
+python3 dedupe.py execute --plan /path/to/exact_plan.json --dry-run
+```
+
+dry-run 会做执行前校验，并生成 dry-run manifest，但不会移动文件。
+
+### 8. 移动到隔离区
+
+```bash
+python3 dedupe.py execute --plan /path/to/exact_plan.json
+```
+
+重复副本会被移动到：
+
+```text
+workdir/quarantine/<plan_id>/
+```
+
+原相对路径会尽量保留，方便人工检查和恢复。
+
+### 9. 恢复文件
+
+每次正式执行都会生成：
+
+```text
+workdir/quarantine/<plan_id>/manifest.json
+```
+
+先 dry-run 恢复：
+
+```bash
+python3 dedupe.py restore --manifest /path/to/manifest.json --dry-run
+```
+
+确认后真实恢复：
+
+```bash
+python3 dedupe.py restore --manifest /path/to/manifest.json
+```
+
+`restore` 不会覆盖原路径上已经存在的文件。
+
+## 保留规则
+
+当多个文件内容完全相同时，工具会选择一个 `keep`，其余作为 `delete_candidates` 写入计划。
+
+保留规则按以下顺序评分：
+
+1. 优先保留 `keep_priority_dirs` 中的目录。
+2. 避开 `low_priority_dir_names` 中的目录名。
+3. 优先保留路径中包含规范目录名的文件，例如 `2021`。
+4. 用较早的 `mtime` 做弱排序依据。
+5. 用较短路径和稳定路径排序兜底。
+
+为什么不优先使用“创建时间”？
+
+NAS、SMB、Windows 复制、同步和备份过程经常会改变文件系统创建时间。对媒体库来说，创建时间常常只是“复制到 NAS 的时间”，不一定代表原始文件。因此本项目默认不把创建时间或 `ctime` 作为主要依据。
+
+## 推荐配置思路
+
+如果你的目录大致是：
+
+```text
+/photos/2020
+/photos/2021
+/photos/phone_backup
+/photos/wechat_export
+/photos/old_disk_backup
+```
+
+可以把年份目录放进 `keep_priority_dirs`，把备份和导出目录名放进 `low_priority_dir_names`。
+
+对于飞牛 NAS，如果你的相册目录里既有正式整理目录，也有手机备份、微信导出、旧硬盘备份，建议先用小范围目录试跑，确认 `summary` 里的 keep/delete 分布符合你的习惯，再扩大到全量目录。
+
+## 支持的媒体类型
+
+默认扩展名包括：
+
+```text
+.jpg .jpeg .png .heic .webp .gif
+.mp4 .mov .mkv .avi .m4v .3gp
+```
+
+可以在配置文件中修改 `media_extensions`。
+
+## 便携安装
+
+复制整个目录即可：
 
 ```bash
 rsync -av nas-media-dedupe/ user@host:/some/path/nas-media-dedupe/
@@ -67,246 +255,34 @@ cd /some/path/nas-media-dedupe
 python3 dedupe.py doctor --config dedupe.config.json
 ```
 
-> Python 3.11+ is recommended.
+项目没有必需第三方依赖。可选的 `blake3` 支持暂不作为默认路径，默认使用 Python 标准库中的 `sha256`。
 
-### Interactive Menu
-
-Run `python3 dedupe.py` to enter the interactive menu:
-
-```
- 1. Init config
- 2. Doctor checks
- 3. Scan media library
- 4. Hash duplicate candidates
- 5. Build exact duplicate plan
- 6. Show latest plan summary
- 7. Execute dry-run
- 8. Execute quarantine move
- 9. Restore from manifest
- 0. Exit
-```
-
-### Local Development
-
-Create your own config from `config.example.json`:
-
-```bash
-cp config.example.json local.config.json
-```
-
-For local testing, set `root` and `workdir` to paths on this Mac. For NAS use later, set them to `/vol3/1000/Photos` and `/vol3/1000/.media_dedupe`.
-
-```bash
-python3 dedupe.py scan --config local.config.json
-python3 dedupe.py hash --config local.config.json
-python3 dedupe.py plan --config local.config.json
-```
-
-Review the generated plan before moving anything:
-
-```bash
-python3 -m json.tool /path/to/plan.json | less
-```
-
-Preview execution:
-
-```bash
-python3 dedupe.py execute --plan /path/to/plan.json --dry-run
-```
-
-Move duplicates into quarantine:
-
-```bash
-python3 dedupe.py execute --plan /path/to/plan.json
-```
-
-Restore files from the manifest:
-
-```bash
-python3 dedupe.py restore --manifest /path/to/manifest.json
-```
-
-### Safety Rules
-
-- **Exact duplicate groups** require the same file size **and** the same full-file hash.
-- Execution rechecks size and hash before moving each candidate.
-- Files are moved into `workdir/quarantine/<plan_id>/`, **not deleted**.
-- `restore` uses the manifest to move files back to their original paths.
-- Similar image and video matching are intentionally **not** part of this MVP.
-
-### Keeper Selection
-
-When files have identical content, the retained file is selected by:
-
-1. **Preferred directory** configured in `keep_priority_dirs`.
-2. **Avoiding directory names** configured in `low_priority_dir_names`.
-3. **Favoring canonical directory names** such as `2021`.
-4. **Earlier `mtime`** as a weak tie-breaker.
-5. **Shorter path** and stable path ordering.
-
-> [!NOTE]
-> Creation time and `ctime` are not used as primary signals.
-
-### Verification
+## 开发和测试
 
 ```bash
 python3 -m unittest discover -s tests
-python3 -m compileall media_dedupe tests
+python3 -m compileall media_dedupe tests dedupe.py
 python3 dedupe.py --help
 ```
 
-### License
+## License
 
 MIT
 
-</details>
+## English Summary
 
-<details>
-<summary><b>🇨🇳 中文</b></summary>
+NAS Media Dedupe is a safe exact-duplicate cleaner for NAS photo and video libraries. It is designed for cases where the built-in album app can handle similar photos, but exact duplicate cleanup needs a safer and more configurable keeper policy.
 
-安全检测照片和视频目录中的精确重复文件。
+It scans a root directory recursively, hashes same-size candidates, writes a JSON plan, and moves duplicate candidates into quarantine instead of deleting them. Every move is recorded in a manifest so files can be restored.
 
-> [!NOTE]
-> 本工具仅处理**精确重复文件**（内容完全相同），不处理视觉相似图片或视频，且**绝不直接删除文件**。
+Quick start:
 
-### 工作流程
-
-| 步骤 | 命令 | 说明 |
-|------|------|------|
-| 1️⃣ scan | `dedupe.py scan` | 扫描媒体库，记录文件信息到 SQLite |
-| 2️⃣ hash | `dedupe.py hash` | 对同大小候选文件计算内容哈希 |
-| 3️⃣ plan | `dedupe.py plan` | 生成 JSON 审查计划 |
-| 4️⃣ summary | `dedupe.py summary` | 查看计划摘要 |
-| 5️⃣ execute | `dedupe.py execute` | 将重复候选文件移入隔离区 |
-| 6️⃣ restore | `dedupe.py restore` | 从隔离区恢复文件 |
-
-### 快速开始
-
-**便携菜单模式：**
-```bash
-cd nas-media-dedupe
-python3 dedupe.py
-```
-
-**不使用菜单创建配置：**
 ```bash
 python3 dedupe.py init --output dedupe.config.json --root /vol3/1000/Photos
 python3 dedupe.py doctor --config dedupe.config.json
-```
-
-**完整去重流程：**
-```bash
 python3 dedupe.py scan --config dedupe.config.json
 python3 dedupe.py hash --config dedupe.config.json
 python3 dedupe.py plan --config dedupe.config.json
 python3 dedupe.py summary --config dedupe.config.json
 python3 dedupe.py execute --plan /path/to/plan.json --dry-run
 ```
-
-> [!TIP]
-> 在执行移动前使用 `--dry-run` 试运行预览操作。
-
-### 便携安装
-
-本项目设计为**纯 Python 目录**，**无第三方依赖**。迁移到其他 NAS 或 Linux 机器：
-
-```bash
-rsync -av nas-media-dedupe/ user@host:/some/path/nas-media-dedupe/
-ssh user@host
-cd /some/path/nas-media-dedupe
-python3 dedupe.py doctor --config dedupe.config.json
-```
-
-> 建议使用 Python 3.11 及以上版本。
-
-### 交互菜单
-
-运行 `python3 dedupe.py` 进入交互菜单：
-
-```
- 1. Init config          — 初始化配置
- 2. Doctor checks        — 环境检查
- 3. Scan media library   — 扫描媒体库
- 4. Hash duplicate candidates — 哈希计算
- 5. Build exact duplicate plan — 生成去重计划
- 6. Show latest plan summary   — 查看计划摘要
- 7. Execute dry-run      — 试运行
- 8. Execute quarantine move    — 执行隔离移动
- 9. Restore from manifest      — 从清单恢复
- 0. Exit                 — 退出
-```
-
-### 本地开发
-
-从 `config.example.json` 创建本地配置：
-
-```bash
-cp config.example.json local.config.json
-```
-
-本地测试时将 `root` 和 `workdir` 设为 Mac 上的路径；后续用于 NAS 时设为 `/vol3/1000/Photos` 和 `/vol3/1000/.media_dedupe`。
-
-```bash
-python3 dedupe.py scan --config local.config.json
-python3 dedupe.py hash --config local.config.json
-python3 dedupe.py plan --config local.config.json
-```
-
-移动前审查生成的计划：
-
-```bash
-python3 -m json.tool /path/to/plan.json | less
-```
-
-试运行预览：
-
-```bash
-python3 dedupe.py execute --plan /path/to/plan.json --dry-run
-```
-
-将重复文件移入隔离区：
-
-```bash
-python3 dedupe.py execute --plan /path/to/plan.json
-```
-
-从清单恢复文件：
-
-```bash
-python3 dedupe.py restore --manifest /path/to/manifest.json
-```
-
-### 安全规则
-
-- **精确重复分组**要求文件大小 **和** 全文哈希均相同。
-- 执行阶段在移动每个候选文件前会重新检查大小和哈希。
-- 文件被移入 `workdir/quarantine/<plan_id>/`，**而非删除**。
-- `restore` 命令使用清单将文件移回原始路径。
-- 相似的图片和视频匹配**不在**当前 MVP 范围内。
-
-### 保留文件选择策略
-
-当多个文件内容完全相同时，保留文件按以下规则选择：
-
-1. 根据 `keep_priority_dirs` 配置的**首选目录**
-2. 避免 `low_priority_dir_names` 中配置的**低优先级目录名**
-3. 优先选择规范目录名（如 `2021`）
-4. 较早的 `mtime` 作为弱排序依据
-5. 较短路径及稳定路径排序
-
-> [!NOTE]
-> 创建时间和 `ctime` 不作为主要信号使用。
-
-### 验证
-
-```bash
-python3 -m unittest discover -s tests
-python3 -m compileall media_dedupe tests
-python3 dedupe.py --help
-```
-
-### 许可
-
-MIT
-
-</details>
