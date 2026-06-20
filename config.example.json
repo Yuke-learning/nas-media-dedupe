@@ -1,0 +1,48 @@
+{
+  "root": "/vol3/1000/Photos",
+  "workdir": "/vol3/1000/.media_dedupe",
+  "hash_algo": "sha256",
+  "media_extensions": [
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".heic",
+    ".webp",
+    ".gif",
+    ".mp4",
+    ".mov",
+    ".mkv",
+    ".avi",
+    ".m4v",
+    ".3gp"
+  ],
+  "exclude_dir_names": [
+    "#recycle",
+    "@Recycle",
+    ".media_dedupe",
+    "duplicate_quarantine",
+    "quarantine",
+    ".Trash-1000"
+  ],
+  "keep_priority_dirs": [
+    "/vol3/1000/Photos/2020",
+    "/vol3/1000/Photos/2021",
+    "/vol3/1000/Photos"
+  ],
+  "low_priority_dir_names": [
+    "phone_backup",
+    "wechat_export",
+    "old_disk_backup"
+  ],
+  "canonical_dir_names": [
+    "2020",
+    "2021",
+    "2022",
+    "2023",
+    "2024",
+    "2025",
+    "2026"
+  ],
+  "min_duplicate_size": 1
+}
+

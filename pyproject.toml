@@ -1,0 +1,14 @@
+[project]
+name = "nas-media-dedupe"
+version = "0.1.0"
+description = "Safe media duplicate detection for NAS photo libraries."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+fast-hash = ["blake3>=1.0.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+

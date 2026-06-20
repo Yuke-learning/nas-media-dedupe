@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store
+local.config.json
+dedupe.config.json
+.media_dedupe/
+plans/
+quarantine/
+*.dry-run-manifest.json
+
